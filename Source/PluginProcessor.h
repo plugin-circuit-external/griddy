@@ -1,11 +1,18 @@
 #pragma once
 
+#include <array>
 #include <atomic>
+#include <bitset>
 #include <juce_audio_processors/juce_audio_processors.h>
 #include "Grids/GridsEngine.h"
 
 #ifdef ENABLE_MODULATION_MATRIX
 #include "Modulation/ModulationMatrix.h"
+#endif
+
+/** 1 builds the plugin without its editor and without the silent audio output. */
+#ifndef GRIDDY_HEADLESS
+#define GRIDDY_HEADLESS 0
 #endif
 
 // Reset quantization options
@@ -114,6 +121,8 @@ public:
 #endif
 
 private:
+    friend struct WebDisplay; // the web build's editor runs beside another processor
+
     juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout();
 
     GridsEngine gridsEngine;
@@ -178,8 +187,20 @@ private:
     bool isQuantizePoint(const juce::AudioPlayHead::PositionInfo& posInfo, QuantizeValue quantize);
     void executeReset();
     void addMidiNote(juce::MidiBuffer& midiMessages, int sampleOffset,
-                     int noteNumber, bool noteOn, int velocity);
-    int calculateVelocity(bool isBD, bool isAccent, const juce::String& voice);
+                     int channel, int noteNumber, bool noteOn, int velocity);
+    void startNote(juce::MidiBuffer& midiMessages, int sampleOffset, int voice, int noteNumber, int velocity);
+    void endNotes(juce::MidiBuffer& midiMessages, int sampleOffset);
+    int calculateVelocity(int voice, bool isAccent);
+
+    // What each voice plays: its note and channel may have been changed when it ends
+    struct PlayingNote { int note = -1, channel = 1; };
+    std::array<PlayingNote, 3> playingNotes;
+    bool endNotesOnReset = false;
+
+    // Keys passed on by MIDI thru, by channel and note
+    std::bitset<16 * 128> passedKeys;
+    juce::MidiBuffer noteOffs;
+    static size_t keyIndex(const juce::uint8* data) { return (size_t) ((data[0] & 15) * 128 + (data[1] & 127)); }
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (GriddyAudioProcessor)
 };

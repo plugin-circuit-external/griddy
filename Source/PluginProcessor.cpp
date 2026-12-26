@@ -1,10 +1,14 @@
 #include "PluginProcessor.h"
+#if ! GRIDDY_HEADLESS
 #include "PluginEditor.h"
+#endif
 #include "Settings/SettingsManager.h"
 
 GriddyAudioProcessor::GriddyAudioProcessor()
      : AudioProcessor (BusesProperties()
+#if ! GRIDDY_HEADLESS
                       .withOutput ("Output", juce::AudioChannelSet::stereo(), true)
+#endif
                       ),
        parameters(*this, nullptr, "GridsParameters", createParameterLayout())
 {
@@ -187,6 +191,7 @@ void GriddyAudioProcessor::prepareToPlay (double sampleRate, int samplesPerBlock
     currentSampleRate = sampleRate;
     gridsEngine.reset();
     sampleCounter = 0;
+    noteOffs.ensureSize(4096);
 }
 
 void GriddyAudioProcessor::releaseResources()
@@ -195,6 +200,10 @@ void GriddyAudioProcessor::releaseResources()
 
 bool GriddyAudioProcessor::isBusesLayoutSupported (const BusesLayout& layouts) const
 {
+#if GRIDDY_HEADLESS
+    return layouts.getMainOutputChannelSet().isDisabled() && layouts.getMainInputChannelSet().isDisabled();
+#endif
+
     if (layouts.getMainOutputChannelSet() != juce::AudioChannelSet::stereo())
         return false;
 
@@ -215,15 +224,19 @@ void GriddyAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer,
     realtimeModulationPreviewGeneration_.fetch_add(1, std::memory_order_relaxed);
 #endif
 
+    bool midiThru = *parameters.getRawParameterValue("midi_thru") > 0.5f;
+
     // Process incoming MIDI for MIDI learn and CC control
     for (const auto metadata : midiMessages)
     {
-        auto msg = metadata.getMessage();
+        if (metadata.numBytes == 3 && (metadata.data[0] & 0xf0) == 0x90 && metadata.data[2] > 0 && (midiThru || !isPlaying))
+            passedKeys.set(keyIndex(metadata.data));
 
-        if (msg.isController())
+        // No juce::MidiMessage: a long one would allocate
+        if (metadata.numBytes == 3 && (metadata.data[0] & 0xf0) == 0xb0)
         {
-            int cc = msg.getControllerNumber();
-            float value = msg.getControllerValue() / 127.0f;
+            int cc = metadata.data[1];
+            float value = metadata.data[2] / 127.0f;
 
             if (midiLearnActive)
             {
@@ -244,6 +257,8 @@ void GriddyAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer,
 #ifdef ENABLE_MODULATION_MATRIX
         realtimeModulationPreviewActive_.store(false);
 #endif
+        endNotes(midiMessages, 0);
+        isPlaying = false;
         return;
     }
 
@@ -252,13 +267,20 @@ void GriddyAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer,
 #ifdef ENABLE_MODULATION_MATRIX
         realtimeModulationPreviewActive_.store(false);
 #endif
+        endNotes(midiMessages, 0);
+        isPlaying = false;
         return;
     }
 
     auto pos = *posInfo;
     auto ppq = pos.getPpqPosition();
+    if (ppq.hasValue() && !std::isfinite(*ppq))
+        ppq = {};
 
-    bool inCountIn = ppq.hasValue() && *ppq < 0.0;
+    // A block that reaches 0 plays from there
+    double blockLength = pos.getBpm().hasValue() && *pos.getBpm() > 0
+        ? buffer.getNumSamples() * (*pos.getBpm() / 60.0) / currentSampleRate : 0.0;
+    bool inCountIn = ppq.hasValue() && *ppq < 0.0 && *ppq + blockLength <= 0.0;
     bool playing = pos.getIsPlaying();
     bool recording = pos.getIsRecording();
     bool liveMode = *parameters.getRawParameterValue("live_mode") > 0.5f;
@@ -273,16 +295,16 @@ void GriddyAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer,
             sampleCounter = 0;
         }
         wasInCountIn = true;
+        isPlaying = false;
+        endNotes(midiMessages, 0);
         return;
     }
 
     // Check for transition from count-in to playing
-    bool justExitedCountIn = false;
     if (wasInCountIn && !inCountIn) {
         gridsEngine.reset();
         sampleCounter = 0;
-        currentPatternStep = 0;
-        justExitedCountIn = true;
+        currentPatternStep = -1;
     }
     wasInCountIn = inCountIn;
 
@@ -328,14 +350,15 @@ void GriddyAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer,
 #ifdef ENABLE_MODULATION_MATRIX
         realtimeModulationPreviewActive_.store(false);
 #endif
+        endNotes(midiMessages, 0);
         return;
     }
 
     // Reset on transport start or loop
-    if (!justExitedCountIn && (!isPlaying || (ppq.hasValue() && *ppq < lastPpqPosition))) {
+    if (!isPlaying || (ppq.hasValue() && *ppq < lastPpqPosition)) {
         gridsEngine.reset();
         sampleCounter = 0;
-        currentPatternStep = 0;
+        currentPatternStep = -1; // so that a start or a loop back onto step 0 plays it
         hasResetOffset = false;
         ppqOffsetAtReset = 0.0;
     }
@@ -344,6 +367,9 @@ void GriddyAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer,
 #ifdef ENABLE_MODULATION_MATRIX
     realtimeModulationPreviewActive_.store(isPlaying);
 #endif
+
+    // Live mode while the song stands still: the step's notes are over
+    bool standsStill = !playing && !recording && ppq.hasValue() && *ppq == lastPpqPosition;
 
     if (ppq.hasValue())
         lastPpqPosition = *ppq;
@@ -361,9 +387,25 @@ void GriddyAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer,
 #endif
 
     // Handle MIDI thru mode
-    bool midiThru = *parameters.getRawParameterValue("midi_thru") > 0.5f;
     if (!midiThru) {
+        // Keys that were passed on before still end
+        noteOffs.clear();
+        for (const auto metadata : midiMessages) {
+            const auto type = metadata.data[0] & 0xf0;
+            if (metadata.numBytes == 3 && (type == 0x80 || (type == 0x90 && metadata.data[2] == 0))
+                && passedKeys.test(keyIndex(metadata.data))) {
+                passedKeys.reset(keyIndex(metadata.data));
+                noteOffs.addEvent(metadata.data, 3, metadata.samplePosition);
+            }
+        }
         midiMessages.clear();
+        midiMessages.addEvents(noteOffs, 0, -1, 0);
+    }
+
+    // The engine has been reset: the notes it played are over
+    if (currentPatternStep < 0 || endNotesOnReset || standsStill) {
+        endNotes(midiMessages, 0);
+        endNotesOnReset = false;
     }
 
     // Update engine parameters
@@ -455,18 +497,19 @@ void GriddyAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer,
     if (shouldRetrigger) {
         gridsEngine.evaluateDrums();
         if (gridsEngine.getBDTrigger()) {
-            int velocity = calculateVelocity(true, gridsEngine.getBDAccent(), "bd");
-            addMidiNote(midiMessages, 0, bdNote, true, velocity);
+            int velocity = calculateVelocity(0, gridsEngine.getBDAccent());
+            startNote(midiMessages, 0, 0, bdNote, velocity);
         }
         if (gridsEngine.getSDTrigger()) {
-            int velocity = calculateVelocity(false, gridsEngine.getSDAccent(), "sd");
-            addMidiNote(midiMessages, 0, sdNote, true, velocity);
+            int velocity = calculateVelocity(1, gridsEngine.getSDAccent());
+            startNote(midiMessages, 0, 1, sdNote, velocity);
         }
         if (gridsEngine.getHHTrigger()) {
-            int velocity = calculateVelocity(false, gridsEngine.getHHAccent(), "hh");
-            addMidiNote(midiMessages, 0, hhNote, true, velocity);
+            int velocity = calculateVelocity(2, gridsEngine.getHHAccent());
+            startNote(midiMessages, 0, 2, hhNote, velocity);
         }
         shouldRetrigger = false;
+        currentPatternStep = 0;
     }
 
     // PPQ-based synchronization
@@ -477,13 +520,15 @@ void GriddyAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer,
 
         for (int sample = 0; sample < numSamples; ++sample) {
             double samplePpq = currentPpq + (sample * ppqPerSample);
+            if (samplePpq < 0.0 && !liveMode)
+                continue;
 
             // Apply swing adjustment
             double swingValue = swingForTiming;
             double adjustedPpq = samplePpq;
 
             if (swingValue != 0.5f) {
-                double beatPosition = std::fmod(samplePpq, 1.0);
+                double beatPosition = samplePpq - std::floor(samplePpq);
                 double swingOffset = (swingValue - 0.5f) * 0.1;
 
                 if ((beatPosition > 0.20 && beatPosition < 0.30) ||
@@ -495,37 +540,31 @@ void GriddyAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer,
             double ppqForStep = adjustedPpq;
             if (hasResetOffset) {
                 ppqForStep = adjustedPpq - ppqOffsetAtReset;
-                while (ppqForStep < 0) ppqForStep += 8.0;
             }
 
+            // The pattern repeats every 8 beats, before 0 too
+            ppqForStep -= 8.0 * std::floor(ppqForStep / 8.0);
             int targetStep = static_cast<int>(ppqForStep * 4.0) % 32;
-            if (targetStep < 0) targetStep = 0;
 
-            if (targetStep != currentPatternStep || (justExitedCountIn && targetStep == 0 && sample == 0)) {
-                bool prevBD = gridsEngine.getBDTrigger();
-                bool prevSD = gridsEngine.getSDTrigger();
-                bool prevHH = gridsEngine.getHHTrigger();
-
+            if (targetStep != currentPatternStep) {
                 gridsEngine.setCurrentStep(targetStep);
                 gridsEngine.syncEuclideanSteps(targetStep);
                 gridsEngine.evaluateDrums();
                 currentPatternStep = targetStep;
 
-                if (prevBD) addMidiNote(midiMessages, sample, bdNote, false, 0);
-                if (prevSD) addMidiNote(midiMessages, sample, sdNote, false, 0);
-                if (prevHH) addMidiNote(midiMessages, sample, hhNote, false, 0);
+                endNotes(midiMessages, sample);
 
                 if (gridsEngine.getBDTrigger()) {
-                    int velocity = calculateVelocity(true, gridsEngine.getBDAccent(), "bd");
-                    addMidiNote(midiMessages, sample, bdNote, true, velocity);
+                    int velocity = calculateVelocity(0, gridsEngine.getBDAccent());
+                    startNote(midiMessages, sample, 0, bdNote, velocity);
                 }
                 if (gridsEngine.getSDTrigger()) {
-                    int velocity = calculateVelocity(false, gridsEngine.getSDAccent(), "sd");
-                    addMidiNote(midiMessages, sample, sdNote, true, velocity);
+                    int velocity = calculateVelocity(1, gridsEngine.getSDAccent());
+                    startNote(midiMessages, sample, 1, sdNote, velocity);
                 }
                 if (gridsEngine.getHHTrigger()) {
-                    int velocity = calculateVelocity(false, gridsEngine.getHHAccent(), "hh");
-                    addMidiNote(midiMessages, sample, hhNote, true, velocity);
+                    int velocity = calculateVelocity(2, gridsEngine.getHHAccent());
+                    startNote(midiMessages, sample, 2, hhNote, velocity);
                 }
             }
         }
@@ -535,28 +574,22 @@ void GriddyAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer,
             if (samplesPerClock > 0 && ++sampleCounter >= samplesPerClock) {
                 sampleCounter = 0;
 
-                bool prevBD = gridsEngine.getBDTrigger();
-                bool prevSD = gridsEngine.getSDTrigger();
-                bool prevHH = gridsEngine.getHHTrigger();
-
                 gridsEngine.tick();
                 currentPatternStep = (currentPatternStep + 1) % 32;
 
-                if (prevBD) addMidiNote(midiMessages, sample, bdNote, false, 0);
-                if (prevSD) addMidiNote(midiMessages, sample, sdNote, false, 0);
-                if (prevHH) addMidiNote(midiMessages, sample, hhNote, false, 0);
+                endNotes(midiMessages, sample);
 
                 if (gridsEngine.getBDTrigger()) {
-                    int velocity = calculateVelocity(true, gridsEngine.getBDAccent(), "bd");
-                    addMidiNote(midiMessages, sample, bdNote, true, velocity);
+                    int velocity = calculateVelocity(0, gridsEngine.getBDAccent());
+                    startNote(midiMessages, sample, 0, bdNote, velocity);
                 }
                 if (gridsEngine.getSDTrigger()) {
-                    int velocity = calculateVelocity(false, gridsEngine.getSDAccent(), "sd");
-                    addMidiNote(midiMessages, sample, sdNote, true, velocity);
+                    int velocity = calculateVelocity(1, gridsEngine.getSDAccent());
+                    startNote(midiMessages, sample, 1, sdNote, velocity);
                 }
                 if (gridsEngine.getHHTrigger()) {
-                    int velocity = calculateVelocity(false, gridsEngine.getHHAccent(), "hh");
-                    addMidiNote(midiMessages, sample, hhNote, true, velocity);
+                    int velocity = calculateVelocity(2, gridsEngine.getHHAccent());
+                    startNote(midiMessages, sample, 2, hhNote, velocity);
                 }
             }
         }
@@ -574,10 +607,9 @@ void GriddyAudioProcessor::updateTiming(const juce::AudioPlayHead::PositionInfo&
     }
 }
 
-void GriddyAudioProcessor::addMidiNote(juce::MidiBuffer& midiMessages, int sampleOffset,
+void GriddyAudioProcessor::addMidiNote(juce::MidiBuffer& midiMessages, int sampleOffset, int channel,
                                        int noteNumber, bool noteOn, int velocity)
 {
-    int channel = juce::jlimit(1, 16, (int)midiChannel);
     juce::MidiMessage msg = noteOn
         ? juce::MidiMessage::noteOn(channel, noteNumber, (juce::uint8)velocity)
         : juce::MidiMessage::noteOff(channel, noteNumber);
@@ -585,24 +617,46 @@ void GriddyAudioProcessor::addMidiNote(juce::MidiBuffer& midiMessages, int sampl
     midiMessages.addEvent(msg, sampleOffset);
 }
 
-int GriddyAudioProcessor::calculateVelocity(bool isBD, bool isAccent, const juce::String& voice)
+void GriddyAudioProcessor::startNote(juce::MidiBuffer& midiMessages, int sampleOffset, int voice,
+                                     int noteNumber, int velocity)
 {
+    auto& playing = playingNotes[(size_t) voice];
+    if (playing.note >= 0)
+        addMidiNote(midiMessages, sampleOffset, playing.channel, playing.note, false, 0);
+
+    playing = { noteNumber, juce::jlimit(1, 16, midiChannel) };
+    addMidiNote(midiMessages, sampleOffset, playing.channel, playing.note, true, velocity);
+}
+
+void GriddyAudioProcessor::endNotes(juce::MidiBuffer& midiMessages, int sampleOffset)
+{
+    for (auto& playing : playingNotes) {
+        if (playing.note >= 0)
+            addMidiNote(midiMessages, sampleOffset, playing.channel, playing.note, false, 0);
+        playing.note = -1;
+    }
+}
+
+int GriddyAudioProcessor::calculateVelocity(int voice, bool isAccent)
+{
+    const bool isBD = voice == 0;
+
 #ifdef ENABLE_VELOCITY_SYSTEM
     float velocityRange = 0.5f;
-    if (voice == "bd")
+    if (voice == 0)
         velocityRange = *parameters.getRawParameterValue("velocity_1_bd");
-    else if (voice == "sd")
+    else if (voice == 1)
         velocityRange = *parameters.getRawParameterValue("velocity_2_sd");
-    else if (voice == "hh")
+    else if (voice == 2)
         velocityRange = *parameters.getRawParameterValue("velocity_3_hh");
 
 #ifdef ENABLE_MODULATION_MATRIX
     float velocityModulation = 0.0f;
-    if (voice == "bd")
+    if (voice == 0)
         velocityModulation = modulationMatrix.getModulation(ModulationMatrix::BD_VELOCITY);
-    else if (voice == "sd")
+    else if (voice == 1)
         velocityModulation = modulationMatrix.getModulation(ModulationMatrix::SD_VELOCITY);
-    else if (voice == "hh")
+    else if (voice == 2)
         velocityModulation = modulationMatrix.getModulation(ModulationMatrix::HH_VELOCITY);
 
     velocityRange = juce::jlimit(0.0f, 1.0f, velocityRange + velocityModulation);
@@ -629,7 +683,7 @@ int GriddyAudioProcessor::calculateVelocity(bool isBD, bool isAccent, const juce
 #else
     if (isBD)
         return isAccent ? 127 : 100;
-    else if (voice == "sd")
+    else if (voice == 1)
         return isAccent ? 127 : 90;
     else
         return isAccent ? 127 : 80;
@@ -638,12 +692,16 @@ int GriddyAudioProcessor::calculateVelocity(bool isBD, bool isAccent, const juce
 
 bool GriddyAudioProcessor::hasEditor() const
 {
-    return true;
+    return ! GRIDDY_HEADLESS;
 }
 
 juce::AudioProcessorEditor* GriddyAudioProcessor::createEditor()
 {
+#if GRIDDY_HEADLESS
+    return nullptr;
+#else
     return new GriddyAudioProcessorEditor(*this);
+#endif
 }
 
 void GriddyAudioProcessor::getStateInformation (juce::MemoryBlock& destData)
@@ -716,12 +774,13 @@ void GriddyAudioProcessor::executeReset()
     gridsEngine.reset();
     sampleCounter = 0;
     currentPatternStep = 0;
+    endNotesOnReset = true;
 
     if (auto* playHead = getPlayHead()) {
         auto posOptional = playHead->getPosition();
         if (posOptional.hasValue()) {
             auto pos = *posOptional;
-            if (pos.getPpqPosition().hasValue()) {
+            if (pos.getPpqPosition().hasValue() && std::isfinite(*pos.getPpqPosition())) {
                 ppqOffsetAtReset = *pos.getPpqPosition();
                 hasResetOffset = true;
             }

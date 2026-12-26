@@ -196,7 +196,8 @@ public:
                 {
                     routings_[destIndex].sourceId = routingTree.getProperty("sourceId", 0);
                     routings_[destIndex].dest = static_cast<Destination>(destIndex);
-                    routings_[destIndex].amount = routingTree.getProperty("amount", 0.0f);
+                    const float amount = routingTree.getProperty("amount", 0.0f);
+                    routings_[destIndex].amount = std::isfinite(amount) ? juce::jlimit(-1.0f, 1.0f, amount) : 0.0f;
                     routings_[destIndex].bipolar = routingTree.getProperty("bipolar", true);
                     routings_[destIndex].enabled = routingTree.getProperty("enabled", false);
                 }

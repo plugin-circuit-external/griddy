@@ -45,6 +45,16 @@ void GriddyAudioProcessorEditor::performDiscreteParameterChange(juce::RangedAudi
 }
 
 void GriddyAudioProcessorEditor::launchAcknowledgements() const {
+#if GRIDDY_JUCE_GRAPHICS // a web page can't open a file, the browser downloads it
+    static std::unique_ptr<juce::FileChooser> chooser;
+    chooser = std::make_unique<juce::FileChooser>("Acknowledgements", juce::File::getSpecialLocation(juce::File::tempDirectory).getChildFile("Griddy_Licenses.html"), "*.html");
+    chooser->launchAsync(juce::FileBrowserComponent::saveMode, [](const juce::FileChooser& c) {
+        if (c.getResult() != juce::File())
+            c.getResult().replaceWithData(BinaryData::griddylicenses_html, static_cast<size_t>(BinaryData::griddylicenses_htmlSize));
+    });
+    return;
+#endif
+
     // Use platform-appropriate temp/cache directory
     auto cacheDir = juce::File::getSpecialLocation(juce::File::tempDirectory)
                         .getChildFile("Griddy");
@@ -213,8 +223,26 @@ void GriddyAudioProcessorEditor::syncSettingsPanelFromProcessor() {
     if (!settingsPanel_)
         return;
 
+    const auto value = [this](const char* id) { return processorRef.parameters.getRawParameterValue(id)->load(); };
+    settingsPanel_->setMidiChannel(static_cast<int>(value("midi_channel")));
+    settingsPanel_->setBDNote(static_cast<int>(value("note_1_bd")));
+    settingsPanel_->setSDNote(static_cast<int>(value("note_2_sd")));
+    settingsPanel_->setHHNote(static_cast<int>(value("note_3_hh")));
+    settingsPanel_->setMidiThru(value("midi_thru") > 0.5f);
+    settingsPanel_->setLiveMode(value("live_mode") > 0.5f);
+    settingsPanel_->setResetMode(static_cast<int>(value("reset_mode")));
+    settingsPanel_->setShowNotesOnMain(processorRef.getShowNotesOnMain());
+    settingsPanel_->setShowQuantizeOnMain(processorRef.getShowQuantizeOnMain());
+    settingsPanel_->setResetQuantize(static_cast<int>(processorRef.getResetQuantize()));
     settingsPanel_->setMidiLearnActive(processorRef.isMidiLearning());
     settingsPanel_->setResetMidiCC(processorRef.getResetMidiCC());
+
+#ifdef ENABLE_EUCLIDEAN_MODE
+    const auto& engine = processorRef.getGridsEngine();
+    settingsPanel_->setEuclideanEnabled(engine.getEuclideanEnabled());
+    for (int i = 0; i < 3; ++i)
+        settingsPanel_->setEuclideanLength(i, engine.getEuclideanLength(i));
+#endif
 
 #ifdef ENABLE_MODULATION_MATRIX
     auto& modulationMatrix = processorRef.getModulationMatrix();
@@ -513,6 +541,9 @@ void GriddyAudioProcessorEditor::createVisageUI() {
         processorRef.setShowQuantizeOnMain(show);
     };
     settingsPanel_->onOpenAcknowledgements = [this]() { launchAcknowledgements(); };
+    settingsPanel_->onResetQuantizeChange = [this](int q) {
+        processorRef.setResetQuantize(static_cast<QuantizeValue>(q));
+    };
     settingsPanel_->onMidiLearnStart = [this]() {
         processorRef.startMidiLearnForReset();
         syncSettingsPanelFromProcessor();
@@ -717,11 +748,12 @@ void GriddyAudioProcessorEditor::updateUIFromProcessor() {
     if (hhVelKnob_)
         hhVelKnob_->setValue(hhVel);
 
-    // Update settings panel MIDI learn state
-    if (settingsPanel_) {
-        settingsPanel_->setMidiLearnActive(processorRef.isMidiLearning());
-        settingsPanel_->setResetMidiCC(processorRef.getResetMidiCC());
-    }
+    // A state may have been loaded
+    syncSettingsPanelFromProcessor();
+    if (midiNoteDisplay_ && midiNoteDisplay_->getVisible() != processorRef.getShowNotesOnMain())
+        midiNoteDisplay_->setVisible(processorRef.getShowNotesOnMain());
+    if (resetQuantizeDisplay_ && resetQuantizeDisplay_->getVisible() != processorRef.getShowQuantizeOnMain())
+        resetQuantizeDisplay_->setVisible(processorRef.getShowQuantizeOnMain());
 
     // Update reset button glow and LED animation
     if (processorRef.hasResetOccurred()) {

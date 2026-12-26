@@ -1,0 +1,26 @@
+title = "Griddy"
+description = "Topographic drum sequencer: morphs between drum patterns on an X/Y pad"
+authors = ["Daniel Raffel"]
+license = "GPL-3.0-only"
+homepage = "https://github.com/danielraffel/Griddy-MIDI-Effect-Plugin"
+
+[upstream]
+repository = "https://github.com/danielraffel/Griddy-MIDI-Effect-Plugin"
+commit = "9917ad0866b828f31e31c975dc6903dea5351b64"
+changes = "Built for WebAssembly, with the editor as a separate web module drawn without the GPU. Every note gets its note off, a start and a loop play their first step."
+
+[[component]]
+name = "Grids"
+license = "GPL-3.0-or-later"
+url = "https://github.com/pichenettes/eurorack"
+paths = ["Source/Grids"]
+notice = ["LICENSE", "LICENSES.md:58-70"]
+
+[[component]]
+name = "Lato"
+kind = "font"
+license = "OFL-1.1"
+url = "https://www.latofonts.com"
+copyright = ["Copyright (c) 2010-2011 by tyPoland Lukasz Dziedzic with Reserved Font Name \"Lato\"."]
+paths = ["external/visage/visage_graphics/fonts/Lato-Regular.ttf"]
+notice = ["kit:licenses/fonts/OFL-1.1.txt"]

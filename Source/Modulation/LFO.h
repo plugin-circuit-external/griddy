@@ -145,10 +145,15 @@ public:
     void loadFromValueTree(const juce::ValueTree& tree)
     {
         enabled_ = tree.getProperty("enabled", false);
-        rate_ = tree.getProperty("rate", 4.0f);
-        shape_ = static_cast<Shape>(static_cast<int>(tree.getProperty("shape", 0)));
-        depth_ = tree.getProperty("depth", 0.5f);
-        phase_ = tree.getProperty("phase", 0.0);
+        // A damaged rate or phase would never end the loop in advance()
+        const auto get = [&tree](const char* name, double fallback) {
+            const double value = tree.getProperty(name, fallback);
+            return std::isfinite(value) ? value : fallback;
+        };
+        setRate(static_cast<float>(get("rate", 4.0)));
+        shape_ = static_cast<Shape>(juce::jlimit(0, static_cast<int>(RANDOM), static_cast<int>(tree.getProperty("shape", 0))));
+        setDepth(static_cast<float>(get("depth", 0.5)));
+        syncPhase(get("phase", 0.0));
     }
     
 private:

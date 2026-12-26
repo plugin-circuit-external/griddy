@@ -39,9 +39,18 @@ JuceVisageBridge::JuceVisageBridge() {
         }
     };
 #endif
+#if GRIDDY_JUCE_GRAPHICS
+    eventHandler_.request_redraw = [this](visage::Frame* frame) {
+        juce::Rectangle<float> area(frame->width(), frame->height());
+        for (auto* f = frame; f != nullptr && f != rootFrame_; f = f->parent())
+            area.translate(f->x(), f->y());
+        repaint(area.getSmallestIntegerContainer());
+    };
+#else
     eventHandler_.request_redraw = [this](visage::Frame*) {
         repaint();
     };
+#endif
 }
 
 JuceVisageBridge::~JuceVisageBridge() {
@@ -55,6 +64,19 @@ void JuceVisageBridge::setRootFrame(visage::Frame* frame) {
         rootFrame_->setEventHandler(&eventHandler_);
 }
 
+#if GRIDDY_JUCE_GRAPHICS // the frames are painted by JUCE, there is no window
+void JuceVisageBridge::createEmbeddedWindow() {}
+void JuceVisageBridge::shutdownRendering() {}
+
+void JuceVisageBridge::paint(juce::Graphics& g) {
+    g.fillAll(juce::Colour(0xff1e1e1e));
+    if (rootFrame_)
+        rootFrame_->paint(g);
+}
+
+void JuceVisageBridge::resized() {}
+void JuceVisageBridge::timerCallback() { stopTimer(); }
+#else
 void JuceVisageBridge::createEmbeddedWindow() {
     if (windowCreated_ || !isShowing() || !getPeer())
         return;
@@ -126,6 +148,7 @@ void JuceVisageBridge::timerCallback() {
         visageWindow_->drawWindow();
     }
 }
+#endif
 
 // =============================================================================
 // Mouse Events — macOS only
