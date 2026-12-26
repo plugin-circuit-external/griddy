@@ -189,6 +189,7 @@ private:
     void addMidiNote(juce::MidiBuffer& midiMessages, int sampleOffset,
                      int channel, int noteNumber, bool noteOn, int velocity);
     void startNote(juce::MidiBuffer& midiMessages, int sampleOffset, int voice, int noteNumber, int velocity);
+    void notePassedKeys(const juce::MidiBuffer& midiMessages); // of a buffer that goes out: their ends pass later, too
     void endNotes(juce::MidiBuffer& midiMessages, int sampleOffset);
     int calculateVelocity(int voice, bool isAccent);
 

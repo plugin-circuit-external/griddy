@@ -229,9 +229,6 @@ void GriddyAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer,
     // Process incoming MIDI for MIDI learn and CC control
     for (const auto metadata : midiMessages)
     {
-        if (metadata.numBytes == 3 && (metadata.data[0] & 0xf0) == 0x90 && metadata.data[2] > 0 && (midiThru || !isPlaying))
-            passedKeys.set(keyIndex(metadata.data));
-
         // No juce::MidiMessage: a long one would allocate
         if (metadata.numBytes == 3 && (metadata.data[0] & 0xf0) == 0xb0)
         {
@@ -257,6 +254,7 @@ void GriddyAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer,
 #ifdef ENABLE_MODULATION_MATRIX
         realtimeModulationPreviewActive_.store(false);
 #endif
+        notePassedKeys(midiMessages);
         endNotes(midiMessages, 0);
         isPlaying = false;
         return;
@@ -267,6 +265,7 @@ void GriddyAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer,
 #ifdef ENABLE_MODULATION_MATRIX
         realtimeModulationPreviewActive_.store(false);
 #endif
+        notePassedKeys(midiMessages);
         endNotes(midiMessages, 0);
         isPlaying = false;
         return;
@@ -282,7 +281,6 @@ void GriddyAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer,
         ? buffer.getNumSamples() * (*pos.getBpm() / 60.0) / currentSampleRate : 0.0;
     bool inCountIn = ppq.hasValue() && *ppq < 0.0 && *ppq + blockLength <= 0.0;
     bool playing = pos.getIsPlaying();
-    bool recording = pos.getIsRecording();
     bool liveMode = *parameters.getRawParameterValue("live_mode") > 0.5f;
 
     // Don't generate MIDI during count-in (unless in live mode)
@@ -296,6 +294,7 @@ void GriddyAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer,
         }
         wasInCountIn = true;
         isPlaying = false;
+        notePassedKeys(midiMessages);
         endNotes(midiMessages, 0);
         return;
     }
@@ -344,12 +343,13 @@ void GriddyAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer,
         }
     }
 
-    // Generate MIDI when playing, recording, OR in live mode
-    if (!playing && !recording && !liveMode) {
+    // Generate MIDI when playing OR in live mode. Record that is only armed doesn't play: no step would follow to end the notes
+    if (!playing && !liveMode) {
         isPlaying = false;
 #ifdef ENABLE_MODULATION_MATRIX
         realtimeModulationPreviewActive_.store(false);
 #endif
+        notePassedKeys(midiMessages);
         endNotes(midiMessages, 0);
         return;
     }
@@ -362,14 +362,14 @@ void GriddyAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer,
         hasResetOffset = false;
         ppqOffsetAtReset = 0.0;
     }
-    isPlaying = playing || recording || liveMode;
+    isPlaying = playing || liveMode;
 
 #ifdef ENABLE_MODULATION_MATRIX
     realtimeModulationPreviewActive_.store(isPlaying);
 #endif
 
     // Live mode while the song stands still: the step's notes are over
-    bool standsStill = !playing && !recording && ppq.hasValue() && *ppq == lastPpqPosition;
+    bool standsStill = !playing && ppq.hasValue() && *ppq == lastPpqPosition;
 
     if (ppq.hasValue())
         lastPpqPosition = *ppq;
@@ -400,6 +400,8 @@ void GriddyAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer,
         }
         midiMessages.clear();
         midiMessages.addEvents(noteOffs, 0, -1, 0);
+    } else {
+        notePassedKeys(midiMessages);
     }
 
     // The engine has been reset: the notes it played are over
@@ -516,7 +518,8 @@ void GriddyAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer,
     if (ppq.hasValue() && pos.getBpm().hasValue() && *pos.getBpm() > 0) {
         double currentPpq = *ppq;
         double bpm = *pos.getBpm();
-        double ppqPerSample = (bpm / 60.0) / currentSampleRate;
+        // While the song stands still, so does the pattern: a step it stopped just before would play in every block
+        double ppqPerSample = playing ? (bpm / 60.0) / currentSampleRate : 0.0;
 
         for (int sample = 0; sample < numSamples; ++sample) {
             double samplePpq = currentPpq + (sample * ppqPerSample);
@@ -626,6 +629,20 @@ void GriddyAudioProcessor::startNote(juce::MidiBuffer& midiMessages, int sampleO
 
     playing = { noteNumber, juce::jlimit(1, 16, midiChannel) };
     addMidiNote(midiMessages, sampleOffset, playing.channel, playing.note, true, velocity);
+}
+
+void GriddyAudioProcessor::notePassedKeys(const juce::MidiBuffer& midiMessages)
+{
+    for (const auto metadata : midiMessages) {
+        if (metadata.numBytes != 3)
+            continue;
+
+        const auto type = metadata.data[0] & 0xf0;
+        if (type == 0x90 && metadata.data[2] > 0)
+            passedKeys.set(keyIndex(metadata.data));
+        else if (type == 0x80 || type == 0x90)
+            passedKeys.reset(keyIndex(metadata.data));
+    }
 }
 
 void GriddyAudioProcessor::endNotes(juce::MidiBuffer& midiMessages, int sampleOffset)

@@ -15,6 +15,8 @@ Build: `scripts/build-port.sh ../griddy` in `circuit-forge`. No submodules are n
 - Every note is ended, with the note number and channel it started with: at a stop, a loop, a jump, a reset, a count-in, or when a
   number is changed while it sounds. The original leaves notes hanging in all of these. Keys held while MIDI Thru is
   switched off are ended too.
+- Record that is armed while the song stands still plays nothing. The original plays one step there and lets its notes hang.
+- In Live Mode the pattern stands still with the song. The original repeats a step in every block if the song stops just before it.
 - The first step plays when the song starts and when a loop jumps back to it. The original skips step 1 there.
 - Behind a count-in the first step plays exactly at 0, not at the start of the next block. In Live Mode the pattern also runs before 0.
 - The audio thread allocates nothing.
