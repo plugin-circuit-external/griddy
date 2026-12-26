@@ -21,13 +21,14 @@ Build: `scripts/build-port.sh ../griddy` in `circuit-forge`. No submodules are n
 - Behind a count-in the first step plays exactly at 0, not at the start of the next block. In Live Mode the pattern also runs before 0.
 - The audio thread allocates nothing.
 - Settings: the Reset Quantization buttons work (they weren't connected), and the panel follows a loaded state.
+- Euclidean mode, its lengths, the reset quantisation and the learned controller are saved in the state (`PlaySettings`). The original
+  forgets them. Its states load as before and leave these settings as they are.
 - "Acknowledgements" downloads the page of licences instead of opening it.
 - A damaged state can no longer stop the audio thread: the rates of the oscillators are limited as they are in the editor.
 
 ## As in the original
 
-Euclidean mode, its lengths, the reset quantisation and the learned controller aren't part of the state. They last until the plugin is
-closed. The knobs' coloured arcs are longer than the value: Visage takes the arc's length to both sides.
+The knobs' coloured arcs are longer than the value: Visage takes the arc's length to both sides.
 
 ## Left out
 

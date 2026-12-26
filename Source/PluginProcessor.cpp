@@ -735,6 +735,13 @@ void GriddyAudioProcessor::getStateInformation (juce::MemoryBlock& destData)
     uiTree.setProperty("showNotesOnMain", showNotesOnMain_, nullptr);
     uiTree.setProperty("showQuantizeOnMain", showQuantizeOnMain_, nullptr);
 
+    auto playTree = state.getOrCreateChildWithName("PlaySettings", nullptr);
+    playTree.setProperty("euclidean", gridsEngine.getEuclideanEnabled(), nullptr);
+    for (int i = 0; i < 3; ++i)
+        playTree.setProperty("euclideanLength" + juce::String(i + 1), gridsEngine.getEuclideanLength(i), nullptr);
+    playTree.setProperty("resetQuantize", (int) resetQuantize, nullptr);
+    playTree.setProperty("resetCC", resetMidiCC, nullptr);
+
     std::unique_ptr<juce::XmlElement> xml (state.createXml());
     copyXmlToBinary (*xml, destData);
 }
@@ -761,6 +768,16 @@ void GriddyAudioProcessor::setStateInformation (const void* data, int sizeInByte
             if (uiTree.isValid()) {
                 showNotesOnMain_ = static_cast<bool>(uiTree.getProperty("showNotesOnMain", false));
                 showQuantizeOnMain_ = static_cast<bool>(uiTree.getProperty("showQuantizeOnMain", false));
+            }
+
+            // Older states don't have them and leave them as they are
+            auto playTree = newState.getChildWithName("PlaySettings");
+            if (playTree.isValid()) {
+                gridsEngine.setEuclideanEnabled(static_cast<bool>(playTree.getProperty("euclidean", false)));
+                for (int i = 0; i < 3; ++i)
+                    gridsEngine.setEuclideanLength(i, juce::jlimit(1, 32, static_cast<int>(playTree.getProperty("euclideanLength" + juce::String(i + 1), gridsEngine.getEuclideanLength(i)))));
+                resetQuantize = static_cast<QuantizeValue>(juce::jlimit(0, static_cast<int>(QUANTIZE_1_16T), static_cast<int>(playTree.getProperty("resetQuantize", 0))));
+                resetMidiCC = juce::jlimit(-1, 127, static_cast<int>(playTree.getProperty("resetCC", -1)));
             }
         }
     }
